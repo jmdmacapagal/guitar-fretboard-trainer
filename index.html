@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Guitar Fretboard Trainer</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: #f9f9f8;
+      color: #2c2c2a;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 2rem 1rem;
+    }
+    h1 { font-size: 22px; font-weight: 500; margin-bottom: 0.25rem; }
+    .subtitle { font-size: 14px; color: #888780; margin-bottom: 2rem; }
+    #mode-row {
+      display: flex; gap: 8px; justify-content: center;
+      margin-bottom: 1.5rem; flex-wrap: wrap;
+    }
+    #mode-row button {
+      font-size: 13px; padding: 5px 14px; cursor: pointer;
+      border: 0.5px solid #b4b2a9; border-radius: 8px;
+      background: #fff; color: #888780;
+    }
+    #mode-row button.active { color: #2c2c2a; border-color: #5f5e5a; font-weight: 500; }
+    #status-bar {
+      display: flex; align-items: center; justify-content: space-between;
+      width: 100%; max-width: 640px; margin-bottom: 1rem;
+    }
+    #question { font-size: 15px; color: #888780; }
+    #score-display { font-size: 14px; color: #888780; }
+    #streak { font-weight: 500; color: #2c2c2a; }
+    #fretboard-wrap {
+      background: #f1efe8; border: 0.5px solid #d3d1c7;
+      border-radius: 12px; padding: 1.5rem 1rem;
+      margin-bottom: 1.25rem; overflow-x: auto; width: 100%; max-width: 660px;
+    }
+    canvas { display: block; }
+    #feedback {
+      min-height: 28px; text-align: center;
+      font-size: 15px; font-weight: 500; margin-bottom: 1rem;
+    }
+    #feedback.correct { color: #3b6d11; }
+    #feedback.wrong { color: #a32d2d; }
+    #note-buttons {
+      display: flex; flex-wrap: wrap; gap: 8px;
+      justify-content: center; margin-bottom: 1rem; max-width: 640px;
+    }
+    #note-buttons button {
+      min-width: 52px; padding: 8px 10px; font-size: 15px; font-weight: 500;
+      cursor: pointer; border: 0.5px solid #b4b2a9; border-radius: 8px;
+      background: #fff; color: #2c2c2a; transition: background 0.15s, transform 0.1s;
+    }
+    #note-buttons button:hover { background: #f1efe8; }
+    #note-buttons button:active { transform: scale(0.96); }
+    #note-buttons button.correct { background: #eaf3de; border-color: #639922; color: #3b6d11; }
+    #note-buttons button.wrong { background: #fcebeb; border-color: #e24b4a; color: #a32d2d; }
+  </style>
+</head>
+<body>
+  <h1>Guitar Fretboard Trainer</h1>
+  <p class="subtitle">Identify the highlighted note</p>
+
+  <div id="mode-row">
+    <button id="btn-all" class="active" onclick="setMode('all')">All strings</button>
+    <button id="btn-0" onclick="setMode(0)">Low E</button>
+    <button id="btn-1" onclick="setMode(1)">A</button>
+    <button id="btn-2" onclick="setMode(2)">D</button>
+    <button id="btn-3" onclick="setMode(3)">G</button>
+    <button id="btn-4" onclick="setMode(4)">B</button>
+    <button id="btn-5" onclick="setMode(5)">High E</button>
+  </div>
+
+  <div id="status-bar">
+    <span id="question">Which note is highlighted?</span>
+    <span id="score-display">Streak: <span id="streak">0</span> &nbsp;|&nbsp; Score: <span id="score">0</span></span>
+  </div>
+
+  <div id="fretboard-wrap">
+    <canvas id="fretboard" width="620" height="180"></canvas>
+  </div>
+
+  <div id="feedback"></div>
+  <div id="note-buttons"></div>
+
+  <script>
+    const NOTES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+    const OPEN = [4, 9, 2, 7, 11, 4]; // E2 A2 D3 G3 B3 E4
+    const STRING_NAMES = ['E2','A2','D3','G3','B3','E4'];
+    const FRETS = 12;
+    const CW = 620, CH = 180;
+    const STRING_Y = [162, 134, 106, 78, 50, 22]; // low E at bottom
+    const FRET_X = (f) => 60 + f * ((CW - 70) / FRETS);
+
+    let audioCtx = null;
+    function getCtx() {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      return audioCtx;
+    }
+
+    function makeDistortionCurve(amount) {
+      const n = 256, curve = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const x = (i * 2) / n - 1;
+        curve[i] = ((Math.PI + amount) * x) / (Math.PI + amount * Math.abs(x));
+      }
+      return curve;
+    }
+
+    function playNote(freq) {
+      const ctx = getCtx();
+      const now = ctx.currentTime;
+
+      const master = ctx.createGain();
+      master.gain.setValueAtTime(0, now);
+      master.gain.linearRampToValueAtTime(0.55, now + 0.004);
+      master.gain.exponentialRampToValueAtTime(0.28, now + 0.06);
+      master.gain.exponentialRampToValueAtTime(0.18, now + 0.3);
+      master.gain.exponentialRampToValueAtTime(0.001, now + 1.6);
+      master.connect(ctx.destination);
+
+      const tone = ctx.createBiquadFilter();
+      tone.type = 'lowpass';
+      tone.frequency.setValueAtTime(3200, now);
+      tone.frequency.exponentialRampToValueAtTime(1800, now + 0.15);
+      tone.Q.value = 0.8;
+      tone.connect(master);
+
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = makeDistortionCurve(18);
+      shaper.oversample = '2x';
+      shaper.connect(tone);
+
+      const preGain = ctx.createGain();
+      preGain.gain.value = 3.5;
+      preGain.connect(shaper);
+
+      const osc1 = ctx.createOscillator();
+      osc1.type = 'sawtooth';
+      osc1.frequency.value = freq;
+      osc1.connect(preGain);
+      osc1.start(now); osc1.stop(now + 1.7);
+
+      const osc2 = ctx.createOscillator();
+      osc2.type = 'square';
+      osc2.frequency.value = freq * 2;
+      const g2 = ctx.createGain(); g2.gain.value = 0.18;
+      osc2.connect(g2); g2.connect(preGain);
+      osc2.start(now); osc2.stop(now + 1.7);
+
+      const osc3 = ctx.createOscillator();
+      osc3.type = 'sawtooth';
+      osc3.frequency.value = freq * 1.003;
+      const g3 = ctx.createGain(); g3.gain.value = 0.5;
+      osc3.connect(g3); g3.connect(preGain);
+      osc3.start(now); osc3.stop(now + 1.7);
+    }
+
+    function getNote(string, fret) {
+      return NOTES[(OPEN[string] + fret) % 12];
+    }
+
+    function getNoteFreq(string, fret) {
+      const midiOpen = [40, 45, 50, 55, 59, 64];
+      return 440 * Math.pow(2, (midiOpen[string] + fret - 69) / 12);
+    }
+
+    function drawFretboard(highlight) {
+      const canvas = document.getElementById('fretboard');
+      const c = canvas.getContext('2d');
+      const mutedColor = '#b4b2a9';
+      const lineColor = '#b4b2a9';
+      const nutColor = '#5f5e5a';
+      const dotColor = '#d3d1c7';
+
+      c.clearRect(0, 0, CW, CH);
+
+      c.fillStyle = nutColor;
+      c.fillRect(58, 10, 4, CH - 20);
+
+      for (let f = 1; f <= FRETS; f++) {
+        const x = FRET_X(f);
+        c.strokeStyle = lineColor;
+        c.lineWidth = f === 12 ? 2 : 0.8;
+        c.beginPath(); c.moveTo(x, 10); c.lineTo(x, CH - 10); c.stroke();
+      }
+
+      for (let s = 0; s < 6; s++) {
+        c.strokeStyle = '#5f5e5a';
+        c.lineWidth = [2.2, 1.8, 1.4, 1.0, 0.8, 0.7][s];
+        c.beginPath(); c.moveTo(60, STRING_Y[s]); c.lineTo(CW - 10, STRING_Y[s]); c.stroke();
+      }
+
+      [3, 5, 7, 9].forEach(f => {
+        const x = (FRET_X(f - 1) + FRET_X(f)) / 2;
+        const y = (STRING_Y[2] + STRING_Y[3]) / 2;
+        c.fillStyle = dotColor;
+        c.beginPath(); c.arc(x, y, 5, 0, Math.PI * 2); c.fill();
+      });
+      const x12 = (FRET_X(11) + FRET_X(12)) / 2;
+      [STRING_Y[1], STRING_Y[4]].forEach(y => {
+        c.fillStyle = dotColor;
+        c.beginPath(); c.arc(x12, y, 5, 0, Math.PI * 2); c.fill();
+      });
+
+      for (let f = 1; f <= FRETS; f++) {
+        const x = (FRET_X(f - 1) + FRET_X(f)) / 2;
+        c.fillStyle = mutedColor;
+        c.font = '10px system-ui, sans-serif';
+        c.textAlign = 'center';
+        c.fillText(f, x, CH);
+      }
+
+      for (let s = 0; s < 6; s++) {
+        c.fillStyle = (highlight && highlight.string === s) ? '#D85A30' : mutedColor;
+        c.font = '11px system-ui, sans-serif';
+        c.textAlign = 'right';
+        c.fillText(STRING_NAMES[s], 54, STRING_Y[s] + 4);
+      }
+
+      if (highlight) {
+        const y = STRING_Y[highlight.string];
+        const dotX = highlight.fret === 0 ? 48 : (FRET_X(highlight.fret - 1) + FRET_X(highlight.fret)) / 2;
+        c.fillStyle = '#D85A30';
+        c.beginPath(); c.arc(dotX, y, 10, 0, Math.PI * 2); c.fill();
+        if (answered) {
+          c.fillStyle = '#fff';
+          c.font = 'bold 11px system-ui, sans-serif';
+          c.textAlign = 'center';
+          c.fillText(getNote(highlight.string, highlight.fret), dotX, y + 4);
+        }
+      }
+    }
+
+    let mode = 'all', currentTarget = null, streak = 0, score = 0, answered = false;
+
+    function getValidStrings() { return mode === 'all' ? [0,1,2,3,4,5] : [mode]; }
+
+    function nextQuestion() {
+      answered = false;
+      const strings = getValidStrings();
+      const s = strings[Math.floor(Math.random() * strings.length)];
+      const f = Math.floor(Math.random() * (FRETS + 1));
+      currentTarget = { string: s, fret: f };
+      document.getElementById('feedback').textContent = '';
+      document.getElementById('feedback').className = '';
+      drawFretboard(currentTarget);
+      buildButtons();
+    }
+
+    function buildButtons() {
+      const wrap = document.getElementById('note-buttons');
+      wrap.innerHTML = '';
+      [...NOTES].sort(() => Math.random() - 0.5).forEach(note => {
+        const btn = document.createElement('button');
+        btn.textContent = note;
+        btn.onclick = () => handleGuess(note, btn);
+        wrap.appendChild(btn);
+      });
+    }
+
+    function handleGuess(note, btn) {
+      if (answered) return;
+      answered = true;
+      const correct = getNote(currentTarget.string, currentTarget.fret);
+      const fb = document.getElementById('feedback');
+      if (note === correct) {
+        streak++;
+        score += 10 + Math.min(streak - 1, 5);
+        btn.classList.add('correct');
+        fb.textContent = 'Correct!';
+        fb.className = 'correct';
+        playNote(getNoteFreq(currentTarget.string, currentTarget.fret));
+        drawFretboard(currentTarget);
+        setTimeout(nextQuestion, 1400);
+      } else {
+        streak = 0;
+        btn.classList.add('wrong');
+        document.querySelectorAll('#note-buttons button').forEach(b => {
+          if (b.textContent === correct) b.classList.add('correct');
+        });
+        fb.textContent = `Not quite — it's ${correct}`;
+        fb.className = 'wrong';
+        drawFretboard(currentTarget);
+        setTimeout(nextQuestion, 1800);
+      }
+      document.getElementById('streak').textContent = streak;
+      document.getElementById('score').textContent = score;
+    }
+
+    function setMode(m) {
+      mode = m;
+      document.querySelectorAll('#mode-row button').forEach(b => b.classList.remove('active'));
+      document.getElementById(m === 'all' ? 'btn-all' : 'btn-' + m).classList.add('active');
+      nextQuestion();
+    }
+
+    nextQuestion();
+  </script>
+</body>
+</html>
